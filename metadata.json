@@ -1,0 +1,6 @@
+{
+  "name": "Частота-9",
+  "description": "Асинхронный тактический менеджер отряда ЧВК в стиле янтарного CRT-терминала с живой радиосвязью, психологией бойцов, перманентной смертью и AI-приказами.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
