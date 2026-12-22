@@ -39,6 +39,7 @@ import com.example.data.model.OperativeStatus
 import com.example.data.model.PmcTier
 import com.example.data.model.RecruitTier
 import com.example.data.model.TraitCatalog
+import com.example.domain.UpkeepCalculator
 import com.example.ui.TerminalUiState
 import com.example.ui.components.AsciiBar
 import com.example.ui.components.PortraitAvatar
@@ -52,9 +53,13 @@ import com.example.ui.theme.JetBrainsLatinMono
 import com.example.ui.theme.SignalAlert
 import com.example.ui.theme.SignalOk
 import com.example.ui.theme.SignalStress
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 private enum class RosterSubTab(val label: String) {
     LIVING("ЖИВЫЕ"),
+    BARRACKS("КАЗАРМА"),
     MEMORIAL("ПАМЯТЬ")
 }
 
@@ -123,9 +128,13 @@ fun RosterScreen(
                             .testTag("roster_tab_${tab.name.lowercase()}")
                     ) {
                         Text(
-                            text = if (tab == RosterSubTab.LIVING) "ЖИВЫЕ (${livingOps.size})" else "ПАМЯТЬ (${state.memorials.size})",
+                            text = when (tab) {
+                                RosterSubTab.LIVING -> "ЛЮДИ (${livingOps.size})"
+                                RosterSubTab.BARRACKS -> "КАЗАРМА"
+                                RosterSubTab.MEMORIAL -> "ПАМЯТЬ (${state.memorials.size})"
+                            },
                             color = if (active) AmberBright else AmberMuted,
-                            style = MaterialTheme.typography.labelMedium
+                            style = MaterialTheme.typography.labelSmall
                         )
                     }
                 }
@@ -134,7 +143,83 @@ fun RosterScreen(
 
         Spacer(Modifier.height(6.dp))
 
-        if (subTab == RosterSubTab.MEMORIAL) {
+        if (subTab == RosterSubTab.BARRACKS) {
+            val fmt = remember { SimpleDateFormat("dd.MM HH:mm", Locale.getDefault()) }
+            val upkeep = base?.let { UpkeepCalculator.calculate(it, livingOps.size, state.squads.size) }
+            LazyColumn(
+                modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                contentPadding = PaddingValues(bottom = 16.dp)
+            ) {
+                if (base != null && upkeep != null) {
+                    item {
+                        TuiFrame(
+                            title = "РАСХОДЫ И СОДЕРЖАНИЕ БАЗЫ",
+                            borderColor = if (base.unpaidUpkeepCycles > 0) SignalAlert else MaterialTheme.colorScheme.outline
+                        ) {
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text("Итого за цикл (20 мин): ${upkeep.total} CR", style = MaterialTheme.typography.labelLarge, color = AmberBright)
+                                Text(
+                                    "Койки и свет: ${upkeep.bunksAndPower} CR | Пайки и фильтры: ${upkeep.rationsAndFilters} CR",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = AmberMuted
+                                )
+                                Text(
+                                    "Жалование (${livingOps.size} чел.): ${upkeep.salaries} CR | Цех/Лаба: ${upkeep.facilityUpkeep} CR",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = AmberMuted
+                                )
+                                if (base.nextUpkeepEpochMs > 0L) {
+                                    Text(
+                                        "До следующего списания: ${formatRemainingRest(base.nextUpkeepEpochMs, nowMs)}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = SignalOk
+                                    )
+                                }
+                                if (base.unpaidUpkeepCycles > 0) {
+                                    Text(
+                                        "[!] ДОЛГ: ${base.unpaidUpkeepCycles} пропущенных цикла! Растут стресс и риск бунта.",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = SignalAlert
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+                item {
+                    Text("СВОДКИ КАЗАРМЫ (${state.barracksEvents.size})", style = MaterialTheme.typography.titleSmall, color = AmberBright)
+                }
+                if (state.barracksEvents.isEmpty()) {
+                    item {
+                        Text("Пока в казарме тихо. Бойцы отдыхают и отсыпаются.", style = MaterialTheme.typography.bodySmall, color = AmberMuted)
+                    }
+                } else {
+                    items(state.barracksEvents, key = { it.id }) { ev ->
+                        val col = when (ev.severity) {
+                            "ALERT" -> SignalAlert
+                            "ROMANCE" -> AmberBright
+                            "WARN" -> SignalStress
+                            else -> SignalOk
+                        }
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .border(1.dp, col.copy(alpha = 0.65f))
+                                .background(MaterialTheme.colorScheme.surface)
+                                .padding(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                Text(ev.title, style = MaterialTheme.typography.labelLarge, color = col, modifier = Modifier.weight(1f))
+                                Text(fmt.format(Date(ev.timestampEpochMs)), style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsLatinMono), color = AmberMuted)
+                            }
+                            Text(ev.description, style = MaterialTheme.typography.bodySmall, color = AmberPrimary)
+                        }
+                    }
+                }
+            }
+        } else if (subTab == RosterSubTab.MEMORIAL) {
             MemorialScreen(
                 state = state,
                 onBack = { subTab = RosterSubTab.LIVING },

@@ -18,10 +18,13 @@ import com.example.data.GameRepository
 import com.example.data.ai.AiResult
 import com.example.data.ai.RadioAiRepository
 import com.example.data.db.AppDatabase
+import com.example.data.db.BarracksEventEntity
 import com.example.data.db.BaseStateEntity
 import com.example.data.db.BeaconEntity
 import com.example.data.db.BondEntity
+import com.example.data.db.ChronicleEntryEntity
 import com.example.data.db.EquipmentInstanceEntity
+import com.example.data.db.FactionRelationEntity
 import com.example.data.db.GearItemEntity
 import com.example.data.db.MemorialEntity
 import com.example.data.db.MissionEntity
@@ -46,6 +49,7 @@ import com.example.data.model.SimSpeed
 import com.example.data.model.TacticalChoice
 import com.example.data.model.TerminalSettings
 import com.example.data.prefs.TerminalPreferences
+import com.example.domain.AwayRecapReport
 import com.example.domain.LocalRadioEngine
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.delay
@@ -73,6 +77,10 @@ data class TerminalUiState(
     val relics: List<RelicWeaponEntity> = emptyList(),
     val beacons: List<BeaconEntity> = emptyList(),
     val memorials: List<MemorialEntity> = emptyList(),
+    val factions: List<FactionRelationEntity> = emptyList(),
+    val barracksEvents: List<BarracksEventEntity> = emptyList(),
+    val selectedChronicle: List<ChronicleEntryEntity> = emptyList(),
+    val awayRecap: AwayRecapReport? = null,
     val mission: MissionEntity? = null,
     val nodes: List<MissionNodeEntity> = emptyList(),
     val logs: List<RadioLogEntity> = emptyList(),
@@ -103,10 +111,15 @@ class TerminalViewModel(app: Application) : AndroidViewModel(app) {
     private val _showSettings = MutableStateFlow(false)
     private val _selectedDossierId = MutableStateFlow<Long?>(null)
     private val _lastCheckBanner = MutableStateFlow<String?>(null)
+    private val _awayRecap = MutableStateFlow<AwayRecapReport?>(null)
 
     private val _settings = prefs.settingsFlow.stateIn(viewModelScope, SharingStarted.Eagerly, TerminalSettings())
     private val _baseState = repo.baseState.stateIn(viewModelScope, SharingStarted.Eagerly, null)
     private val _latestMission = repo.latestMission.stateIn(viewModelScope, SharingStarted.Eagerly, null)
+
+    private val _selectedChronicle = _selectedDossierId.flatMapLatest { id ->
+        if (id == null) flowOf(emptyList()) else repo.observeChronicle(id)
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     private val _nodes = _latestMission.flatMapLatest { m ->
         if (m == null) flowOf(emptyList()) else repo.observeNodes(m.id)
@@ -136,6 +149,13 @@ class TerminalViewModel(app: Application) : AndroidViewModel(app) {
         val logs: List<RadioLogEntity>
     )
 
+    private data class WorldBundle(
+        val factions: List<FactionRelationEntity>,
+        val barracks: List<BarracksEventEntity>,
+        val chronicle: List<ChronicleEntryEntity>,
+        val recap: AwayRecapReport?
+    )
+
     private data class UiOverlay(
         val tab: ScreenTab,
         val settings: TerminalSettings,
@@ -162,6 +182,15 @@ class TerminalViewModel(app: Application) : AndroidViewModel(app) {
         MetaBundle(gear, relics, beacons, memorials, mission, nodes, logs)
     }
 
+    private val worldFlow = combine(
+        repo.factions,
+        repo.barracksEvents,
+        _selectedChronicle,
+        _awayRecap
+    ) { factions, barracks, chronicle, recap ->
+        WorldBundle(factions, barracks, chronicle, recap)
+    }
+
     private val overlayFlow = combine(
         combine(_selectedTab, _settings, _aiStatus, _aiErrorDetail, ::Quad),
         combine(_toastMessage, _isBusyOrder, _showSettings, _selectedDossierId, _lastCheckBanner, ::Quint)
@@ -169,7 +198,7 @@ class TerminalViewModel(app: Application) : AndroidViewModel(app) {
         UiOverlay(tab, settings, aiSt, aiErr, toast, busy, showSet, dosId, banner)
     }
 
-    val uiState: StateFlow<TerminalUiState> = combine(coreFlow, metaFlow, overlayFlow) { core, meta, ov ->
+    val uiState: StateFlow<TerminalUiState> = combine(coreFlow, metaFlow, worldFlow, overlayFlow) { core, meta, world, ov ->
         TerminalUiState(
             selectedTab = ov.tab,
             baseState = core.base,
@@ -183,6 +212,10 @@ class TerminalViewModel(app: Application) : AndroidViewModel(app) {
             relics = meta.relics,
             beacons = meta.beacons,
             memorials = meta.memorials,
+            factions = world.factions,
+            barracksEvents = world.barracks,
+            selectedChronicle = world.chronicle,
+            awayRecap = world.recap,
             mission = meta.mission,
             nodes = meta.nodes,
             logs = meta.logs,
@@ -201,13 +234,24 @@ class TerminalViewModel(app: Application) : AndroidViewModel(app) {
     private var idleTicks = 0
     private var tickCount = 0
     private var restTickCount = 0
+    private var barracksTickCount = 0
 
     init {
         createNotificationChannel()
         viewModelScope.launch {
             repo.ensureSeeded()
+            val recap = repo.processOfflineElapsedAndGetRecap()
+            if (recap != null) {
+                _awayRecap.value = recap
+            }
             startAsyncTicker()
         }
+    }
+
+    fun dismissAwayRecap() { _awayRecap.value = null }
+
+    fun markSeenNow() {
+        viewModelScope.launch { repo.markPlayerSeenNow() }
     }
 
     private fun startAsyncTicker() {
@@ -216,9 +260,21 @@ class TerminalViewModel(app: Application) : AndroidViewModel(app) {
                 delay(4_500L)
                 val base = _baseState.value ?: continue
                 restTickCount++
-                // Сон и восстановление усталости идут ВСЕГДА, даже если стоит команда ЖДАТЬ!
+                barracksTickCount++
+                // Сон, расходы базы и жизнь в казарме идут ВСЕГДА, даже если стоит команда ЖДАТЬ!
                 if (restTickCount % 2 == 0) {
                     repo.tickRestAndFatigue()
+                    val upkeep = repo.processUpkeepIfDue()
+                    if (upkeep != null && upkeep.second > 0) {
+                        postRadioNotification("Долги по содержанию базы!", "Не оплачены койки, свет и зарплаты (цикл #${upkeep.second}).")
+                    }
+                }
+                if (barracksTickCount % 32 == 0) {
+                    repo.triggerRandomBarracksEvent()?.let { ev ->
+                        if (ev.severity == "ALERT" || ev.severity == "ROMANCE") {
+                            postRadioNotification("Казарма: ${ev.title}", ev.description)
+                        }
+                    }
                 }
 
                 val mission = _latestMission.value
@@ -358,7 +414,8 @@ class TerminalViewModel(app: Application) : AndroidViewModel(app) {
         }
         viewModelScope.launch {
             audio.playSquelch(_settings.value.soundEnabled, _settings.value.hapticsEnabled)
-            repo.advanceMissionNode(mission, _settings.value.simSpeed.tickIntervalMs.coerceAtMost(45_000L))
+            val interval = _settings.value.simSpeed.tickIntervalMs.let { if (it == Long.MAX_VALUE) SimSpeed.REALTIME.tickIntervalMs else it }
+            repo.advanceMissionNode(mission, interval)
         }
     }
 
@@ -367,7 +424,8 @@ class TerminalViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             audio.playOrderSent(_settings.value.soundEnabled, _settings.value.hapticsEnabled)
             repo.appendLog(mission.id, "ДИСП", "ПРИКАЗ: ${choice.label} (${choice.operativeCallsign})", LogType.DISPATCH, LogSource.PLAYER)
-            val tier = repo.resolveTacticalChoice(mission, choice, _settings.value.simSpeed.tickIntervalMs.coerceAtMost(45_000L))
+            val interval = _settings.value.simSpeed.tickIntervalMs.let { if (it == Long.MAX_VALUE) SimSpeed.REALTIME.tickIntervalMs else it }
+            val tier = repo.resolveTacticalChoice(mission, choice, interval)
             if (tier != null) {
                 _lastCheckBanner.value = "${tier.label} (${choice.operativeCallsign})"
                 when (tier) {
@@ -416,6 +474,25 @@ class TerminalViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    fun checkAiConnection() {
+        viewModelScope.launch {
+            _aiStatus.value = AiChannelStatus.TRANSMITTING
+            _aiErrorDetail.value = "Проверка канала Gemini AI..."
+            when (val res = aiRepo.pingConnection()) {
+                is AiResult.Success -> {
+                    _aiStatus.value = AiChannelStatus.READY
+                    _aiErrorDetail.value = null
+                    showToast(res.value)
+                }
+                is AiResult.Failure -> {
+                    _aiStatus.value = AiChannelStatus.OFFLINE
+                    _aiErrorDetail.value = res.message
+                    showToast("AI недоступен — см. причину в настройках")
+                }
+            }
+        }
+    }
+
     fun sendCustomOrder(rawText: String) {
         val text = rawText.trim()
         val mission = _latestMission.value ?: return
@@ -426,7 +503,7 @@ class TerminalViewModel(app: Application) : AndroidViewModel(app) {
             audio.playOrderSent(_settings.value.soundEnabled, _settings.value.hapticsEnabled)
             repo.appendLog(mission.id, "ДИСП", "» $text", LogType.DISPATCH, LogSource.PLAYER)
             val snap = repo.getSnapshotForAi(mission.id)
-            val interval = _settings.value.simSpeed.tickIntervalMs.coerceAtMost(45_000L)
+            val interval = _settings.value.simSpeed.tickIntervalMs.let { if (it == Long.MAX_VALUE) SimSpeed.REALTIME.tickIntervalMs else it }
             if (snap != null) {
                 val res = aiRepo.processCustomOrder(
                     text, snap.mission.sectorTitle, snap.mission.objectiveText, snap.nodeLabel,
@@ -457,7 +534,8 @@ class TerminalViewModel(app: Application) : AndroidViewModel(app) {
 
     fun launchMission(contractId: String, squadIds: List<Long>) {
         viewModelScope.launch {
-            val id = repo.launchMission(contractId, squadIds, isAutonomous = false)
+            val interval = _settings.value.simSpeed.tickIntervalMs.let { if (it == Long.MAX_VALUE) SimSpeed.REALTIME.tickIntervalMs else it }
+            val id = repo.launchMission(contractId, squadIds, isAutonomous = false, stepIntervalMs = interval)
             if (id != null) {
                 audio.playOrderSent(_settings.value.soundEnabled, _settings.value.hapticsEnabled)
                 _selectedTab.value = ScreenTab.RADIO

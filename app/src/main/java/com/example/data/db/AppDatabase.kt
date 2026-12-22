@@ -22,9 +22,12 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         MissionEntity::class,
         MissionNodeEntity::class,
         RadioLogEntity::class,
-        MemorialEntity::class
+        MemorialEntity::class,
+        ChronicleEntryEntity::class,
+        FactionRelationEntity::class,
+        BarracksEventEntity::class
     ],
-    version = 4,
+    version = 5,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -137,13 +140,44 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_4_5 = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE base_state ADD COLUMN lastSeenEpochMs INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE base_state ADD COLUMN nextUpkeepEpochMs INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE base_state ADD COLUMN unpaidUpkeepCycles INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE base_state ADD COLUMN totalUpkeepPaid INTEGER NOT NULL DEFAULT 0")
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS chronicle_entries (" +
+                        "id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                        "operativeId INTEGER NOT NULL, " +
+                        "timestampEpochMs INTEGER NOT NULL, " +
+                        "category TEXT NOT NULL, " +
+                        "text TEXT NOT NULL)"
+                )
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS faction_relations (" +
+                        "factionId TEXT NOT NULL PRIMARY KEY, " +
+                        "rep INTEGER NOT NULL, " +
+                        "lastEvent TEXT NOT NULL)"
+                )
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS barracks_events (" +
+                        "id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                        "timestampEpochMs INTEGER NOT NULL, " +
+                        "title TEXT NOT NULL, " +
+                        "description TEXT NOT NULL, " +
+                        "severity TEXT NOT NULL)"
+                )
+            }
+        }
+
         fun getInstance(context: Context): AppDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
                     context.applicationContext,
                     AppDatabase::class.java,
                     "freq_nine_terminal.db"
-                ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
+                ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
                     .build()
                     .also { INSTANCE = it }
             }

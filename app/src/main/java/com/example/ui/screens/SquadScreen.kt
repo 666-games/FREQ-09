@@ -19,6 +19,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.PersonRemove
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
@@ -69,6 +70,7 @@ fun SquadScreen(
     onCreateSquad: (String) -> Unit,
     onRenameSquad: (Long, String) -> Unit,
     onAssignToSlot: (opId: Long, squadId: Long, slotIndex: Int) -> Unit,
+    onRemoveFromSquad: (opId: Long) -> Unit,
     onLaunchMission: (String, List<Long>) -> Unit,
     onOpenDossier: (Long) -> Unit,
     onGoToContracts: () -> Unit,
@@ -144,7 +146,7 @@ fun SquadScreen(
                     val nextInfo = when (pmcTier.maxActiveSquads) {
                         1 -> "2-й отряд откроется на Ур.3 (45 РЕП)"
                         2 -> "3-й отряд откроется на Ур.5 (200 РЕП)"
-                        else -> "Достигнут максимум: 3 активных отряда по 8 чел."
+                        else -> "Достигнут максимум: 3 активных отряда по 4 чел."
                     }
                     Text(
                         text = "ЛИМИТ ОТРЯДОВ: ${state.squads.size}/${pmcTier.maxActiveSquads} — $nextInfo",
@@ -160,7 +162,7 @@ fun SquadScreen(
             item {
                 TuiFrame(title = "НЕТ ОТРЯДОВ") {
                     Text(
-                        "Создайте первый отряд и расставьте бойцов по 8 слотам. Без вашего решения никто в отряд не попадёт.",
+                        "Создайте первый отряд и расставьте бойцов по 4 слотам. Без вашего решения никто в отряд не попадёт.",
                         style = MaterialTheme.typography.bodySmall,
                         color = AmberMuted
                     )
@@ -168,7 +170,7 @@ fun SquadScreen(
             }
         }
 
-        // Карточки отрядов: имя, редактирование, 8 слотов (занятых или пустых) и запуск на выбранный контракт
+        // Карточки отрядов: имя, редактирование, 4 слота (занятых или пустых) и запуск на выбранный контракт
         items(state.squads, key = { it.id }) { squad ->
             val membersBySlot = livingOps
                 .filter { it.squadId == squad.id && it.squadSlotIndex != null }
@@ -198,7 +200,8 @@ fun SquadScreen(
                                 slotIndex = slotIdx,
                                 op = op,
                                 nowMs = nowMs,
-                                onClick = { onOpenDossier(op.id) }
+                                onClick = { onOpenDossier(op.id) },
+                                onRemove = { onRemoveFromSquad(op.id) }
                             )
                         } else {
                             SquadEmptySlotRow(
@@ -287,10 +290,12 @@ private fun SquadOccupiedSlotRow(
     slotIndex: Int,
     op: OperativeEntity,
     nowMs: Long,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    onRemove: () -> Unit
 ) {
     val role = OperativeRole.fromCode(op.roleName)
     val stEnum = OperativeStatus.entries.firstOrNull { it.name == op.statusName } ?: OperativeStatus.READY
+    val canRemove = stEnum != OperativeStatus.DEPLOYED
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -298,10 +303,10 @@ private fun SquadOccupiedSlotRow(
             .background(MaterialTheme.colorScheme.surface)
             .clickable(onClick = onClick)
             .heightIn(min = 52.dp)
-            .padding(6.dp)
+            .padding(start = 6.dp, end = 2.dp, top = 6.dp, bottom = 6.dp)
             .testTag("squad_slot_filled_$slotIndex"),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
     ) {
         Text(
             text = "${slotIndex + 1}",
@@ -311,7 +316,7 @@ private fun SquadOccupiedSlotRow(
         PortraitAvatar(
             portraitKey = op.portraitKey,
             callsign = op.callsign,
-            size = 42.dp,
+            size = 40.dp,
             borderColor = when (stEnum) {
                 OperativeStatus.READY -> SignalOk
                 OperativeStatus.RESTING -> SignalStress
@@ -341,12 +346,23 @@ private fun SquadOccupiedSlotRow(
                     }
                 )
             }
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text("HP", style = MaterialTheme.typography.labelSmall, color = AmberMuted)
-                AsciiBar(op.hp, segments = 7, fillColor = if (op.hp < 45) SignalAlert else SignalOk)
+                AsciiBar(op.hp, segments = 6, fillColor = if (op.hp < 45) SignalAlert else SignalOk)
                 Text("УСТ", style = MaterialTheme.typography.labelSmall, color = AmberMuted)
-                AsciiBar(op.fatigue, segments = 7, fillColor = if (op.fatigue >= 60) SignalAlert else if (op.fatigue >= 35) SignalStress else SignalOk)
+                AsciiBar(op.fatigue, segments = 6, fillColor = if (op.fatigue >= 60) SignalAlert else if (op.fatigue >= 35) SignalStress else SignalOk)
             }
+        }
+        IconButton(
+            onClick = onRemove,
+            enabled = canRemove,
+            modifier = Modifier.testTag("remove_from_squad_${op.id}")
+        ) {
+            Icon(
+                imageVector = Icons.Default.PersonRemove,
+                contentDescription = if (canRemove) "Убрать ${op.callsign} из отряда" else "${op.callsign} на вылазке",
+                tint = if (canRemove) SignalAlert else AmberMuted.copy(alpha = 0.4f)
+            )
         }
     }
 }

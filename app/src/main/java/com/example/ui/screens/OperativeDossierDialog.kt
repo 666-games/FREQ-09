@@ -39,6 +39,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.example.data.db.BondEntity
+import com.example.data.db.ChronicleEntryEntity
 import com.example.data.db.EquipmentInstanceEntity
 import com.example.data.db.OperativeEntity
 import com.example.data.db.OwnedEquipmentEntity
@@ -59,9 +60,13 @@ import com.example.ui.components.formatRemainingRest
 import com.example.ui.theme.AmberBright
 import com.example.ui.theme.AmberMuted
 import com.example.ui.theme.AmberPrimary
+import com.example.ui.theme.JetBrainsLatinMono
 import com.example.ui.theme.SignalAlert
 import com.example.ui.theme.SignalOk
 import com.example.ui.theme.SignalStress
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 @Composable
 fun OperativeDossierDialog(
@@ -73,6 +78,7 @@ fun OperativeDossierDialog(
     bonds: List<BondEntity>,
     traumas: List<TraumaEntity>,
     relics: List<RelicWeaponEntity>,
+    chronicle: List<ChronicleEntryEntity>,
     onDismiss: () -> Unit,
     onTreatBody: () -> Unit,
     onTreatStress: () -> Unit,
@@ -457,6 +463,57 @@ fun OperativeDossierDialog(
                                     }
                                     OutlinedButton(onClick = onTreatStress, modifier = Modifier.weight(1f).heightIn(min = 48.dp)) {
                                         Text("ПСИХОБЛОК\n95 CR", style = MaterialTheme.typography.labelSmall, color = AmberBright)
+                                    }
+                                }
+                            }
+                        }
+
+                        // Летопись (дневник) бойца
+                        item {
+                            val fmt = remember { SimpleDateFormat("dd.MM HH:mm", Locale.getDefault()) }
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+                            Spacer(Modifier.height(4.dp))
+                            Text("ЛЕТОПИСЬ БОЙЦА (${chronicle.size})", style = MaterialTheme.typography.labelLarge, color = AmberBright)
+                            if (chronicle.isEmpty()) {
+                                Text("Записей пока нет.", style = MaterialTheme.typography.bodySmall, color = AmberMuted)
+                            } else {
+                                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    chronicle.take(20).forEach { entry ->
+                                        val col = when (entry.category) {
+                                            "DEATH", "WOUND" -> SignalAlert
+                                            "ROMANCE", "CALLSIGN" -> AmberBright
+                                            "MISSION", "GEAR" -> SignalOk
+                                            "BARRACKS" -> SignalStress
+                                            else -> AmberMuted
+                                        }
+                                        val tag = when (entry.category) {
+                                            "MISSION" -> "РЕЙД"
+                                            "ROMANCE" -> "ЛИЧН"
+                                            "CALLSIGN" -> "ПОЗВ"
+                                            "WOUND" -> "ТРАВ"
+                                            "GEAR" -> "ЭКИП"
+                                            "BARRACKS" -> "БАЗА"
+                                            "DEATH" -> "ГИБЛ"
+                                            else -> "НАЙМ"
+                                        }
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            verticalAlignment = Alignment.Top
+                                        ) {
+                                            Text(
+                                                text = fmt.format(Date(entry.timestampEpochMs)),
+                                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsLatinMono),
+                                                color = AmberMuted
+                                            )
+                                            TerminalBadge(tag, col)
+                                            Text(
+                                                text = entry.text,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = AmberPrimary,
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                        }
                                     }
                                 }
                             }

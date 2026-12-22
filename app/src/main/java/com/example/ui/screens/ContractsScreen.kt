@@ -41,8 +41,10 @@ import com.example.data.model.ContractTier
 import com.example.data.model.MissionStatus
 import com.example.data.model.OperativeStatus
 import com.example.data.model.PmcTier
+import com.example.domain.FactionCatalog
 import com.example.domain.GameMath
 import com.example.ui.TerminalUiState
+import com.example.ui.components.AsciiBar
 import com.example.ui.components.TerminalBadge
 import com.example.ui.components.TuiFrame
 import com.example.ui.theme.AmberBright
@@ -52,6 +54,11 @@ import com.example.ui.theme.JetBrainsLatinMono
 import com.example.ui.theme.SignalAlert
 import com.example.ui.theme.SignalOk
 import com.example.ui.theme.SignalStress
+
+private enum class ContractsSubTab(val label: String) {
+    LIST("ЗАКАЗЫ"),
+    FACTIONS("ФРАКЦИИ")
+}
 
 @Composable
 fun ContractsScreen(
@@ -97,6 +104,8 @@ fun ContractsScreen(
         .filter { it.statusName in setOf(OperativeStatus.READY.name, OperativeStatus.RESTING.name) }
         .map { it.id }
 
+    var subTab by remember { mutableStateOf(ContractsSubTab.LIST) }
+
     LazyColumn(
         modifier = modifier
             .fillMaxSize()
@@ -130,6 +139,80 @@ fun ContractsScreen(
                 }
             }
         }
+
+        item {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                ContractsSubTab.entries.forEach { tab ->
+                    val active = subTab == tab
+                    OutlinedButton(
+                        onClick = { subTab = tab },
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .background(if (active) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface)
+                            .testTag("contracts_tab_${tab.name.lowercase()}")
+                    ) {
+                        Text(
+                            text = tab.label,
+                            color = if (active) AmberBright else AmberMuted,
+                            style = MaterialTheme.typography.labelMedium
+                        )
+                    }
+                }
+            }
+        }
+
+        if (subTab == ContractsSubTab.FACTIONS) {
+            item {
+                Text(
+                    text = "Враждебные фракции поднимают цены в магазине (+25%) и устраивают засады; союзники дают скидки (-12%).",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = AmberMuted
+                )
+            }
+            items(FactionCatalog.ALL, key = { it.id }) { def ->
+                val rel = state.factions.firstOrNull { it.factionId == def.id }
+                val rep = rel?.rep ?: def.defaultRep
+                val label = FactionCatalog.standingLabel(rep)
+                val col = when {
+                    rep <= -15 -> SignalAlert
+                    rep >= 25 -> SignalOk
+                    else -> AmberBright
+                }
+                val priceTag = when {
+                    rep <= -45 -> "Цены: +25%"
+                    rep <= -15 -> "Цены: +12%"
+                    rep >= 60 -> "Цены: -12%"
+                    rep >= 25 -> "Цены: -6%"
+                    else -> "Цены: база"
+                }
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(1.dp, col.copy(alpha = 0.65f))
+                        .background(MaterialTheme.colorScheme.surface)
+                        .padding(9.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(def.title.uppercase(), style = MaterialTheme.typography.labelLarge, color = col, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        TerminalBadge("$label ($rep)", col)
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        AsciiBar(value = rep + 100, max = 200, segments = 10, fillColor = col)
+                        Text(priceTag, style = MaterialTheme.typography.labelSmall, color = AmberMuted)
+                    }
+                    Text(def.sectorNote, style = MaterialTheme.typography.bodySmall, color = AmberMuted)
+                    if (rel != null && rel.lastEvent.isNotBlank()) {
+                        Text("» ${rel.lastEvent}", style = MaterialTheme.typography.labelSmall, color = AmberPrimary)
+                    }
+                }
+            }
+        } else {
 
         // Лента конкурентов
         item {
@@ -313,6 +396,7 @@ fun ContractsScreen(
                     }
                 }
             }
+        }
         }
     }
 }

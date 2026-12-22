@@ -58,6 +58,8 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.data.model.ContractCatalog
@@ -67,6 +69,7 @@ import com.example.data.model.ScreenTab
 import com.example.ui.TerminalUiState
 import com.example.ui.TerminalViewModel
 import com.example.ui.components.CrtOverlay
+import com.example.ui.screens.AwayRecapDialog
 import com.example.ui.screens.ContractsScreen
 import com.example.ui.screens.IntroSplashOverlay
 import com.example.ui.screens.OperativeDossierDialog
@@ -131,6 +134,10 @@ private fun TerminalAppShell(state: TerminalUiState, vm: TerminalViewModel) {
         if (state.settings.githubRepo.isNotBlank()) {
             updateManager.checkForUpdates(state.settings.githubRepo, userInitiated = false)
         }
+    }
+
+    LifecycleEventEffect(Lifecycle.Event.ON_STOP) {
+        vm.markSeenNow()
     }
 
     LaunchedEffect(state.toastMessage) {
@@ -211,6 +218,7 @@ private fun TerminalAppShell(state: TerminalUiState, vm: TerminalViewModel) {
                                 onCreateSquad = vm::createSquad,
                                 onRenameSquad = vm::renameSquad,
                                 onAssignToSlot = vm::assignOperativeToSquadSlot,
+                                onRemoveFromSquad = vm::removeOperativeFromSquad,
                                 onLaunchMission = vm::launchMission,
                                 onOpenDossier = vm::openDossier,
                                 onGoToContracts = { vm.selectTab(ScreenTab.CONTRACTS) },
@@ -274,6 +282,7 @@ private fun TerminalAppShell(state: TerminalUiState, vm: TerminalViewModel) {
                     bonds = state.bonds,
                     traumas = state.traumas,
                     relics = state.relics,
+                    chronicle = state.selectedChronicle,
                     onDismiss = { vm.openDossier(null) },
                     onTreatBody = { vm.treatBody(op.id) },
                     onTreatStress = { vm.treatStress(op.id) },
@@ -285,6 +294,13 @@ private fun TerminalAppShell(state: TerminalUiState, vm: TerminalViewModel) {
                     onAssignRelic = { relicId -> vm.assignRelic(relicId, op.id) }
                 )
             }
+        }
+
+        state.awayRecap?.let { recap ->
+            AwayRecapDialog(
+                report = recap,
+                onDismiss = vm::dismissAwayRecap
+            )
         }
 
         val availablePatch = updateStatus as? UpdateStatus.UpdateAvailable
@@ -331,6 +347,7 @@ private fun TerminalAppShell(state: TerminalUiState, vm: TerminalViewModel) {
                     }
                     scope.launch { updateManager.checkForUpdates(cleaned, userInitiated = true) }
                 },
+                onCheckAi = vm::checkAiConnection,
                 onDownloadUpdate = { url -> updateManager.openUrl(ctx, url) },
                 onOpenReleasesPage = { raw -> updateManager.openReleasesPage(ctx, raw) },
                 onUpdateSettings = vm::updateSettings,

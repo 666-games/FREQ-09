@@ -17,7 +17,6 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.text.KeyboardActions
@@ -25,6 +24,10 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Assessment
+import androidx.compose.material.icons.filled.CloseFullscreen
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.OpenInFull
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Radio
@@ -44,6 +47,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -98,10 +102,13 @@ fun RadioScreen(
     }
 
     var orderText by remember { mutableStateOf("") }
+    var mapExpanded by rememberSaveable { mutableStateOf(true) }
+    var logExpanded by rememberSaveable { mutableStateOf(false) }
+
     val listState = rememberLazyListState()
     val squadOps = remember(state.operatives, mission.squadIdsCsv) {
         val ids = mission.squadIds().toSet()
-        state.operatives.filter { it.id in ids }
+        state.operatives.filter { it.id in ids }.take(4)
     }
     val status = MissionStatus.entries.firstOrNull { it.name == mission.statusName } ?: MissionStatus.EN_ROUTE
     val holdOn = state.baseState?.holdOrderEnabled ?: false
@@ -115,15 +122,15 @@ fun RadioScreen(
         modifier = modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
-            .padding(horizontal = 10.dp)
+            .padding(horizontal = 8.dp)
     ) {
-        // Шапка частоты + цель задания + HOLD
+        // Компактная шапка частоты + статус AI + HOLD + настройки
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(MaterialTheme.colorScheme.surface)
                 .border(1.dp, if (holdOn) SignalStress else MaterialTheme.colorScheme.outline)
-                .padding(start = 10.dp, end = 2.dp, top = 4.dp, bottom = 4.dp)
+                .padding(start = 8.dp, end = 2.dp, top = 2.dp, bottom = 2.dp)
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(modifier = Modifier.weight(1f)) {
@@ -139,7 +146,8 @@ fun RadioScreen(
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.primary,
                             maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
                         )
                         if (mission.isAutonomous) {
                             Spacer(Modifier.width(4.dp))
@@ -148,7 +156,7 @@ fun RadioScreen(
                     }
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(
-                            text = "${mission.contractTierLabel} | ${status.label} ${mission.currentNodeIndex + 1}/${mission.totalNodes} | ",
+                            text = "${status.label} ${mission.currentNodeIndex + 1}/${mission.totalNodes} | ",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -158,7 +166,15 @@ fun RadioScreen(
                             AiChannelStatus.OFFLINE -> SignalStress
                             AiChannelStatus.ERROR -> SignalAlert
                         }
-                        Text(state.aiStatus.label, style = MaterialTheme.typography.labelSmall, color = aiColor)
+                        Text(
+                            text = state.aiStatus.label,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = aiColor,
+                            modifier = Modifier
+                                .clickable(onClick = onOpenSettings)
+                                .padding(horizontal = 2.dp, vertical = 2.dp)
+                                .testTag("radio_ai_status_badge")
+                        )
                     }
                 }
                 IconButton(
@@ -182,100 +198,143 @@ fun RadioScreen(
                     )
                 }
             }
-            Text(
-                text = "ЦЕЛЬ: ${mission.objectiveText}",
-                style = MaterialTheme.typography.labelSmall,
-                color = AmberBright,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(end = 8.dp)
-            )
-            Text(
-                text = "ЗАКАЗЧИК: ${mission.clientName} | ${if (holdOn) "⏸ СТОП: ЖДУТ ВАС" else "▶ АВТО-ДЕЙСТВИЯ ВКЛ."}",
-                style = MaterialTheme.typography.labelSmall,
-                color = if (holdOn) SignalStress else MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(end = 8.dp)
-            )
+            AnimatedVisibility(visible = !logExpanded) {
+                Text(
+                    text = "ЦЕЛЬ: ${mission.objectiveText}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = AmberBright,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(end = 6.dp, bottom = 2.dp)
+                )
+            }
         }
 
-        Spacer(Modifier.height(5.dp))
+        Spacer(Modifier.height(4.dp))
 
-        // ASCII-карта + темп
-        TuiFrame(
-            title = "КАРТА СЕКТОРА",
-            contentPadding = 6.dp,
-            trailing = {
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    SimSpeed.entries.forEach { spd ->
-                        val active = state.settings.simSpeed == spd
-                        Box(
-                            modifier = Modifier
-                                .border(1.dp, if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline)
-                                .background(if (active) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface)
-                                .clickable { onCycleSpeed(spd) }
-                                .padding(horizontal = 6.dp, vertical = 2.dp)
-                                .testTag("speed_${spd.name.lowercase()}")
+        // Всегда видимые показатели сердцебиения отряда (4 человека в 2 ряда)
+        val rows = remember(squadOps) { squadOps.chunked(2) }
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            rows.forEach { pair ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    pair.forEach { op ->
+                        val hasMedIssue = state.traumas.any {
+                            it.operativeId == op.id && it.kind in setOf("INFECTION", "BURN", "FROSTBITE", "VIRUS", "RAD")
+                        }
+                        BioStripCard(
+                            op = op,
+                            hasMedIssue = hasMedIssue,
+                            onClick = { onOpenDossier(op.id) },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                    if (pair.size == 1) {
+                        Spacer(modifier = Modifier.weight(1f))
+                    }
+                }
+            }
+        }
+
+        Spacer(Modifier.height(4.dp))
+
+        // Разворачиваемая / сворачиваемая КАРТА СЕКТОРА
+        if (!logExpanded) {
+            TuiFrame(
+                title = "КАРТА СЕКТОРА",
+                contentPadding = if (mapExpanded) 5.dp else 0.dp,
+                trailing = {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                        if (mapExpanded) {
+                            SimSpeed.entries.forEach { spd ->
+                                val active = state.settings.simSpeed == spd
+                                Box(
+                                    modifier = Modifier
+                                        .border(1.dp, if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline)
+                                        .background(if (active) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface)
+                                        .clickable { onCycleSpeed(spd) }
+                                        .padding(horizontal = 5.dp, vertical = 2.dp)
+                                        .testTag("speed_${spd.name.lowercase()}")
+                                ) {
+                                    Text(
+                                        text = spd.label,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (active) AmberBright else MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
+                        IconButton(
+                            onClick = { mapExpanded = !mapExpanded },
+                            modifier = Modifier.testTag("toggle_map_expand_button")
                         ) {
-                            Text(
-                                text = spd.label,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = if (active) AmberBright else MaterialTheme.colorScheme.onSurfaceVariant
+                            Icon(
+                                imageVector = if (mapExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                                contentDescription = if (mapExpanded) "Свернуть карту сектора" else "Развернуть карту сектора",
+                                tint = AmberBright
                             )
                         }
                     }
                 }
-            }
-        ) {
-            Column {
-                AsciiSectorMap(nodes = state.nodes, currentIndex = mission.currentNodeIndex)
-                val curNode = state.nodes.getOrNull(mission.currentNodeIndex)
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "${curNode?.label ?: "—"} | ЛУТ: ${mission.lootCredits} CR",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f)
-                    )
-                    if (status == MissionStatus.EN_ROUTE) {
-                        OutlinedButton(
-                            onClick = onAdvanceStep,
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
-                            modifier = Modifier
-                                .heightIn(min = 48.dp)
-                                .testTag("next_step_button")
+            ) {
+                if (mapExpanded) {
+                    Column {
+                        AsciiSectorMap(nodes = state.nodes, currentIndex = mission.currentNodeIndex)
+                        val curNode = state.nodes.getOrNull(mission.currentNodeIndex)
+                        var nowMs by remember { mutableStateOf(System.currentTimeMillis()) }
+                        LaunchedEffect(mission.id, status, mapExpanded) {
+                            while (mapExpanded && status == MissionStatus.EN_ROUTE) {
+                                nowMs = System.currentTimeMillis()
+                                kotlinx.coroutines.delay(15_000L)
+                            }
+                        }
+                        val etaText = if (status == MissionStatus.EN_ROUTE && state.settings.simSpeed != SimSpeed.MANUAL) {
+                            val nextMin = ((mission.nextEventEpochMs - nowMs).coerceAtLeast(0L) / 60_000L) + 1L
+                            val leftNodes = (mission.totalNodes - mission.currentNodeIndex - 1).coerceAtLeast(0)
+                            val legMin = (state.settings.simSpeed.tickIntervalMs / 60_000L).coerceAtLeast(1L)
+                            val totalLeftMin = nextMin + leftNodes * legMin
+                            val h = totalLeftMin / 60
+                            val m = totalLeftMin % 60
+                            if (h > 0) " | СЛЕД.:~${nextMin}м • ВСЕГО:~${h}ч${m}м" else " | СЛЕД.:~${nextMin}м • ВСЕГО:~${m}м"
+                        } else ""
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Icon(Icons.Default.PlayArrow, contentDescription = null)
-                            Text("ШАГ", style = MaterialTheme.typography.labelSmall)
+                            Text(
+                                text = "${curNode?.label ?: "—"} | ${mission.lootCredits} CR$etaText",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            if (status == MissionStatus.EN_ROUTE) {
+                                OutlinedButton(
+                                    onClick = onAdvanceStep,
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("next_step_button")
+                                ) {
+                                    Icon(Icons.Default.PlayArrow, contentDescription = null)
+                                    Text("ШАГ", style = MaterialTheme.typography.labelSmall)
+                                }
+                            }
                         }
                     }
                 }
             }
+            Spacer(Modifier.height(4.dp))
         }
 
-        Spacer(Modifier.height(5.dp))
-
-        // Биотелеметрия с весом, болезнями и беременностью
-        LazyRow(
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            items(squadOps, key = { it.id }) { op ->
-                val hasMedIssue = state.traumas.any { it.operativeId == op.id && it.kind in setOf("INFECTION", "BURN", "FROSTBITE", "VIRUS", "RAD") }
-                BioStripCard(op = op, hasMedIssue = hasMedIssue, onClick = { onOpenDossier(op.id) })
-            }
-        }
-
-        Spacer(Modifier.height(5.dp))
-
-        AnimatedVisibility(visible = state.lastCheckBanner != null) {
+        AnimatedVisibility(visible = state.lastCheckBanner != null && !logExpanded) {
             state.lastCheckBanner?.let { banner ->
                 Box(
                     modifier = Modifier
@@ -290,11 +349,23 @@ fun RadioScreen(
             }
         }
 
-        // Лента радиопереговоров и историй RimWorld
+        // Разворачиваемая лента радиопереговоров и историй
         TuiFrame(
             title = "ЭФИР И ИСТОРИИ (${state.logs.size})",
             modifier = Modifier.weight(1f),
-            contentPadding = 6.dp
+            contentPadding = 6.dp,
+            trailing = {
+                IconButton(
+                    onClick = { logExpanded = !logExpanded },
+                    modifier = Modifier.testTag("toggle_log_expand_button")
+                ) {
+                    Icon(
+                        imageVector = if (logExpanded) Icons.Default.CloseFullscreen else Icons.Default.OpenInFull,
+                        contentDescription = if (logExpanded) "Свернуть ленту эфира" else "Развернуть эфир и истории",
+                        tint = AmberBright
+                    )
+                }
+            }
         ) {
             LazyColumn(
                 state = listState,
@@ -307,23 +378,31 @@ fun RadioScreen(
                 if (state.isBusyOrder) {
                     item {
                         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(vertical = 4.dp)) {
-                            CircularProgressIndicator(modifier = Modifier.height(14.dp).width(14.dp), strokeWidth = 2.dp, color = AmberBright)
+                            CircularProgressIndicator(
+                                modifier = Modifier.height(14.dp).width(14.dp),
+                                strokeWidth = 2.dp,
+                                color = AmberBright
+                            )
                             Spacer(Modifier.width(8.dp))
-                            Text("ПЕРЕДАЧА НА ${mission.frequencyMhz} MHz...", style = MaterialTheme.typography.labelSmall, color = AmberBright)
+                            Text(
+                                "ПЕРЕДАЧА НА ${mission.frequencyMhz} MHz...",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = AmberBright
+                            )
                         }
                     }
                 }
             }
         }
 
-        Spacer(Modifier.height(5.dp))
+        Spacer(Modifier.height(4.dp))
 
         if (status == MissionStatus.AWAITING_ORDER && state.pendingChoices.isNotEmpty()) {
             TuiFrame(
                 title = "РАЗВИЛКА: ${mission.pendingEventTitle ?: "СИТУАЦИЯ"}",
                 borderColor = SignalStress,
                 titleColor = SignalStress,
-                contentPadding = 6.dp
+                contentPadding = 5.dp
             ) {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     state.pendingChoices.forEachIndexed { idx, choice ->
@@ -331,7 +410,7 @@ fun RadioScreen(
                     }
                 }
             }
-            Spacer(Modifier.height(5.dp))
+            Spacer(Modifier.height(4.dp))
         } else if (status == MissionStatus.COMPLETED || status == MissionStatus.FAILED) {
             Button(
                 onClick = onGoToSquad,
@@ -348,13 +427,13 @@ fun RadioScreen(
                     style = MaterialTheme.typography.labelLarge
                 )
             }
-            Spacer(Modifier.height(5.dp))
+            Spacer(Modifier.height(4.dp))
         }
 
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(bottom = 8.dp),
+                .padding(bottom = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
@@ -371,7 +450,13 @@ fun RadioScreen(
                 value = orderText,
                 onValueChange = { orderText = it },
                 placeholder = {
-                    Text("> Любой приказ в эфир...", style = MaterialTheme.typography.bodySmall, color = AmberDim, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(
+                        "> Любой приказ в эфир...",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = AmberDim,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 },
                 singleLine = true,
                 textStyle = MaterialTheme.typography.bodyMedium.copy(color = AmberBright),
@@ -412,7 +497,12 @@ fun RadioScreen(
 }
 
 @Composable
-private fun BioStripCard(op: OperativeEntity, hasMedIssue: Boolean, onClick: () -> Unit) {
+private fun BioStripCard(
+    op: OperativeEntity,
+    hasMedIssue: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
     val alive = op.statusName != OperativeStatus.DEAD.name && op.hp > 0
     val bpm = GameMath.estimateBpm(op)
     val border = when {
@@ -422,12 +512,11 @@ private fun BioStripCard(op: OperativeEntity, hasMedIssue: Boolean, onClick: () 
         else -> MaterialTheme.colorScheme.outline
     }
     Column(
-        modifier = Modifier
-            .width(158.dp)
+        modifier = modifier
             .border(1.dp, border)
             .background(MaterialTheme.colorScheme.surface)
             .clickable(onClick = onClick)
-            .padding(6.dp)
+            .padding(horizontal = 5.dp, vertical = 3.dp)
             .testTag("bio_card_${op.callsign.lowercase()}")
     ) {
         Row(
@@ -437,23 +526,43 @@ private fun BioStripCard(op: OperativeEntity, hasMedIssue: Boolean, onClick: () 
         ) {
             Text(
                 text = op.callsign + if (op.isPregnant) " ♥" else "",
-                style = MaterialTheme.typography.labelLarge,
-                color = if (alive) MaterialTheme.colorScheme.primary else SignalAlert
+                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                color = if (alive) MaterialTheme.colorScheme.primary else SignalAlert,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
             )
             Text(
-                text = if (alive) "BPM:${bpm.toString().padStart(3, '0')}" else "НЕТ",
+                text = if (alive) "${bpm} BPM" else "НЕТ",
                 style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsLatinMono),
                 color = if (!alive) SignalAlert else if (bpm >= 120) SignalStress else SignalOk
             )
         }
-        EcgWaveform(bpm = bpm, stress = op.stress, isAlive = alive, modifier = Modifier.fillMaxWidth())
+        EcgWaveform(
+            bpm = bpm,
+            stress = op.stress,
+            isAlive = alive,
+            modifier = Modifier.fillMaxWidth().height(16.dp)
+        )
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Text("HP:${op.hp}", style = MaterialTheme.typography.labelSmall, color = if (op.hp < 40) SignalAlert else MaterialTheme.colorScheme.onSurfaceVariant)
-            Text("STR:${op.stress}", style = MaterialTheme.typography.labelSmall, color = if (op.stress >= 65) SignalStress else MaterialTheme.colorScheme.onSurfaceVariant)
-            Text("УСТ:${op.fatigue}%", style = MaterialTheme.typography.labelSmall, color = if (op.fatigue >= 60) SignalAlert else if (op.fatigue >= 35) SignalStress else MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(
+                "HP:${op.hp}",
+                style = MaterialTheme.typography.labelSmall,
+                color = if (op.hp < 40) SignalAlert else MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Text(
+                "STR:${op.stress}",
+                style = MaterialTheme.typography.labelSmall,
+                color = if (op.stress >= 65) SignalStress else MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Text(
+                "У:${op.fatigue}",
+                style = MaterialTheme.typography.labelSmall,
+                color = if (op.fatigue >= 60) SignalAlert else if (op.fatigue >= 35) SignalStress else MaterialTheme.colorScheme.onSurfaceVariant
+            )
         }
     }
 }
@@ -500,11 +609,6 @@ private fun RadioLogRow(log: RadioLogEntity, timeStr: String) {
 
 @Composable
 private fun TacticalChoiceRow(index: Int, choice: TacticalChoice, onClick: () -> Unit) {
-    val chanceColor = when {
-        choice.chancePercent >= 70 -> SignalOk
-        choice.chancePercent >= 45 -> AmberBright
-        else -> SignalAlert
-    }
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -515,11 +619,32 @@ private fun TacticalChoiceRow(index: Int, choice: TacticalChoice, onClick: () ->
             .padding(horizontal = 8.dp, vertical = 6.dp)
             .testTag("tactical_choice_$index")
     ) {
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-            Text("[$index] ${choice.label}", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text("${choice.chancePercent}%", style = MaterialTheme.typography.labelLarge.copy(fontFamily = JetBrainsLatinMono), color = chanceColor)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "[$index] ${choice.label}",
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.weight(1f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = choice.operativeCallsign,
+                style = MaterialTheme.typography.labelSmall,
+                color = AmberBright
+            )
         }
-        Text("${choice.description} // ${choice.breakdownText}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        Text(
+            text = choice.description,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis
+        )
     }
 }
 

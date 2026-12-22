@@ -43,12 +43,23 @@ class GitHubUpdateManager {
     private val _status = MutableStateFlow<UpdateStatus>(UpdateStatus.Idle)
     val status: StateFlow<UpdateStatus> = _status.asStateFlow()
 
-    fun sanitizeRepo(raw: String): String =
-        raw.trim()
+    fun sanitizeRepo(raw: String): String {
+        val cleaned = raw.trim()
+            .removePrefix("https://www.github.com/")
+            .removePrefix("http://www.github.com/")
             .removePrefix("https://github.com/")
             .removePrefix("http://github.com/")
-            .removeSuffix(".git")
+            .removePrefix("github.com/")
+            .substringBefore("?")
+            .substringBefore("#")
             .trim('/')
+        val parts = cleaned.split("/").filter { it.isNotBlank() }
+        return if (parts.size >= 2) {
+            "${parts[0]}/${parts[1].removeSuffix(".git")}"
+        } else {
+            cleaned.removeSuffix(".git")
+        }
+    }
 
     fun isValidRepo(raw: String): Boolean = repoRegex.matches(sanitizeRepo(raw))
 

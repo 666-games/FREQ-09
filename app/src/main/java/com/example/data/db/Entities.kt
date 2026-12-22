@@ -28,7 +28,11 @@ data class BaseStateEntity(
     val enchantScrollArmor: Int = 2,
     val blessedScrollCount: Int = 0,
     val unlockedBlueprintsCsv: String = "",
-    val seenContractIdsCsv: String = "vent_b4,dock_k2,reactor_s7,bio_sump"
+    val seenContractIdsCsv: String = "vent_b4,dock_k2,reactor_s7,bio_sump",
+    val lastSeenEpochMs: Long = 0L,
+    val nextUpkeepEpochMs: Long = 0L,
+    val unpaidUpkeepCycles: Int = 0,
+    val totalUpkeepPaid: Int = 0
 ) {
     fun unlockedBlueprints(): Set<String> =
         unlockedBlueprintsCsv.split(",").map { it.trim() }.filter { it.isNotEmpty() }.toSet()
@@ -42,7 +46,7 @@ data class SquadEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     val slotIndex: Int, // 0, 1, 2
     val name: String,
-    val maxSlots: Int = 8,
+    val maxSlots: Int = 4,
     val createdAtEpochMs: Long = System.currentTimeMillis()
 )
 
@@ -240,14 +244,14 @@ data class MissionEntity(
     val statusName: String,
     val squadIdsCsv: String,
     val currentNodeIndex: Int = 0,
-    val totalNodes: Int = 7,
+    val totalNodes: Int = 10,
     val pendingEventTitle: String? = null,
     val pendingEventDesc: String? = null,
     val pendingChoicesJson: String? = null,
     val lootCredits: Int = 0,
     val startedAtEpochMs: Long = System.currentTimeMillis(),
     val lastTickEpochMs: Long = System.currentTimeMillis(),
-    val nextEventEpochMs: Long = System.currentTimeMillis() + 30_000L,
+    val nextEventEpochMs: Long = System.currentTimeMillis() + 18 * 60_000L,
     val aiStatusMessage: String? = null,
     val objectiveText: String = "Выжить, собрать данные и вернуться живыми.",
     val clientName: String = "Штаб подулья",
@@ -295,4 +299,29 @@ data class MemorialEntity(
     val relicName: String?,
     val relicStatus: String,
     val diedAtEpochMs: Long
+)
+
+@Entity(tableName = "chronicle_entries")
+data class ChronicleEntryEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val operativeId: Long,
+    val timestampEpochMs: Long,
+    val category: String, // RECRUIT, MISSION, ROMANCE, CALLSIGN, WOUND, GEAR, BARRACKS, DEATH
+    val text: String
+)
+
+@Entity(tableName = "faction_relations")
+data class FactionRelationEntity(
+    @PrimaryKey val factionId: String,
+    val rep: Int = 0, // -100..+100
+    val lastEvent: String = "Отношения нейтральны"
+)
+
+@Entity(tableName = "barracks_events")
+data class BarracksEventEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val timestampEpochMs: Long,
+    val title: String,
+    val description: String,
+    val severity: String = "INFO" // INFO, ROMANCE, WARN, ALERT
 )

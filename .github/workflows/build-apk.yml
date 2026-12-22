@@ -48,43 +48,39 @@ jobs:
       - name: Prepare signing keystore
         id: sign
         env:
-          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
-          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
-          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          SECRET_KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          SECRET_STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          SECRET_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
-          SIGN_MODE="debug"
-          if [ -n "$KEYSTORE_BASE64" ] && [ -n "$STORE_PASSWORD" ] && [ -n "$KEY_PASSWORD" ]; then
-            printf '%s' "$KEYSTORE_BASE64" | tr -d '\r\n ' | base64 --decode > my-upload-key.jks
-            SIGN_MODE="release"
+          if [ -n "$SECRET_KEYSTORE_BASE64" ] && [ -n "$SECRET_STORE_PASSWORD" ] && [ -n "$SECRET_KEY_PASSWORD" ]; then
+            printf '%s' "$SECRET_KEYSTORE_BASE64" | tr -d '\r\n ' | base64 --decode > my-upload-key.jks
             echo "KEYSTORE_PATH=$PWD/my-upload-key.jks" >> "$GITHUB_ENV"
-            echo "Using release keystore from GitHub Secrets."
-          elif [ -s debug.keystore.base64 ]; then
-            tr -d '\r\n ' < debug.keystore.base64 | base64 --decode > debug.keystore
-            echo "Decoded debug.keystore from debug.keystore.base64."
+            echo "STORE_PASSWORD=$SECRET_STORE_PASSWORD" >> "$GITHUB_ENV"
+            echo "KEY_PASSWORD=$SECRET_KEY_PASSWORD" >> "$GITHUB_ENV"
+            echo "Using custom release keystore from GitHub Secrets."
+          else
+            if [ -s debug.keystore.base64 ]; then
+              tr -d '\r\n ' < debug.keystore.base64 | base64 --decode > debug.keystore
+              cp debug.keystore my-upload-key.jks
+              keytool -changealias -noprompt -keystore my-upload-key.jks -alias androiddebugkey -destalias upload -storepass android -keypass android
+              echo "Prepared release keystore from debug.keystore.base64 (same key, alias 'upload')."
+            else
+              keytool -genkeypair -noprompt -keystore my-upload-key.jks -storepass android -alias upload -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=FreqNine,O=FreqNine,C=US"
+              echo "Generated fallback release keystore."
+            fi
+            echo "KEYSTORE_PATH=$PWD/my-upload-key.jks" >> "$GITHUB_ENV"
+            echo "STORE_PASSWORD=android" >> "$GITHUB_ENV"
+            echo "KEY_PASSWORD=android" >> "$GITHUB_ENV"
           fi
-
-          if [ "$SIGN_MODE" != "release" ] && [ ! -s debug.keystore ]; then
-            echo "debug.keystore.base64 not found in repo; generating debug.keystore via keytool."
-            keytool -genkeypair -noprompt -keystore debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
-          fi
-          echo "mode=$SIGN_MODE" >> "$GITHUB_OUTPUT"
           ls -lh debug.keystore my-upload-key.jks 2>/dev/null || true
 
       - name: Make gradlew executable
         run: chmod +x gradlew
 
       - name: Build APK
-        env:
-          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
-          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
-          if [ "${{ steps.sign.outputs.mode }}" = "release" ]; then
-            ./gradlew :app:assembleRelease --no-daemon --stacktrace
-            APK_SRC=$(find app/build/outputs/apk/release -name "*.apk" | head -n1)
-          else
-            ./gradlew :app:assembleDebug --no-daemon --stacktrace
-            APK_SRC=$(find app/build/outputs/apk/debug -name "*.apk" | head -n1)
-          fi
+          ./gradlew :app:assembleRelease --no-daemon --stacktrace
+          APK_SRC=$(find app/build/outputs/apk/release -name "*.apk" | head -n1)
           if [ -z "$APK_SRC" ]; then
             echo "APK file not found!"
             exit 1

@@ -1,9 +1,12 @@
 package com.example.data
 
+import com.example.data.db.BarracksEventEntity
 import com.example.data.db.BaseStateEntity
 import com.example.data.db.BeaconEntity
 import com.example.data.db.BondEntity
+import com.example.data.db.ChronicleEntryEntity
 import com.example.data.db.EquipmentInstanceEntity
+import com.example.data.db.FactionRelationEntity
 import com.example.data.db.GearItemEntity
 import com.example.data.db.MemorialEntity
 import com.example.data.db.MissionEntity
@@ -32,16 +35,23 @@ import com.example.data.model.OperativeRole
 import com.example.data.model.OperativeStatus
 import com.example.data.model.PmcTier
 import com.example.data.model.RecruitTier
+import com.example.data.model.SimSpeed
 import com.example.data.model.StatType
 import com.example.data.model.TacticalChoice
 import com.example.data.model.TraitCatalog
 import com.example.domain.AiOrderOutcome
+import com.example.domain.AwayRecapReport
+import com.example.domain.BarracksGenerator
+import com.example.domain.FactionCatalog
 import com.example.domain.GameMath
+import com.example.domain.GeneratedBarracksEvent
 import com.example.domain.GeneratedStoryResult
 import com.example.domain.LocalRadioEngine
 import com.example.domain.RadioReplyLine
 import com.example.domain.StoryGenerator
+import com.example.domain.UpkeepCalculator
 import kotlinx.coroutines.flow.Flow
+import kotlin.math.roundToInt
 import kotlin.random.Random
 
 class GameRepository(private val dao: TerminalDao) {
@@ -58,6 +68,11 @@ class GameRepository(private val dao: TerminalDao) {
     val activeBeacons: Flow<List<BeaconEntity>> = dao.observeActiveBeacons()
     val latestMission: Flow<MissionEntity?> = dao.observeLatestMission()
     val memorials: Flow<List<MemorialEntity>> = dao.observeMemorials()
+    val factions: Flow<List<FactionRelationEntity>> = dao.observeFactions()
+    val barracksEvents: Flow<List<BarracksEventEntity>> = dao.observeBarracksEvents()
+
+    fun observeChronicle(opId: Long): Flow<List<ChronicleEntryEntity>> =
+        dao.observeChronicle(opId)
 
     fun observeNodes(missionId: Long): Flow<List<MissionNodeEntity>> =
         dao.observeNodesForMission(missionId)
@@ -72,14 +87,241 @@ class GameRepository(private val dao: TerminalDao) {
             backfillInstancesIfNeeded()
             backfillSquadsIfNeeded()
         }
+        backfillHiveWorldIfNeeded()
+    }
+
+    private suspend fun backfillHiveWorldIfNeeded() {
+        val now = System.currentTimeMillis()
+        val existingFactions = dao.getAllFactionsOnce()
+        if (existingFactions.isEmpty()) {
+            FactionCatalog.ALL.forEach { def ->
+                dao.upsertFaction(
+                    FactionRelationEntity(
+                        factionId = def.id,
+                        rep = def.defaultRep,
+                        lastEvent = def.sectorNote
+                    )
+                )
+            }
+        }
+        dao.getAllOperativesOnce().forEach { op ->
+            if (dao.countChronicleForOperative(op.id) == 0) {
+                addChronicle(op.id, "RECRUIT", "Поступил в штат (${op.originLabel}). Начальный позывной: «${op.callsign}».")
+            }
+        }
+        dao.getAllSquadsOnce().forEach { sq ->
+            if (sq.maxSlots > 4) {
+                dao.updateSquad(sq.copy(maxSlots = 4))
+            }
+        }
+        dao.getAllOperativesOnce().forEach { op ->
+            if (op.squadId != null && (op.squadSlotIndex ?: 0) >= 4) {
+                dao.updateOperative(op.copy(squadId = null, squadSlotIndex = null))
+            }
+        }
+        dao.getBaseState()?.let { base ->
+            if (base.nextUpkeepEpochMs <= 0L) {
+                dao.upsertBaseState(
+                    base.copy(
+                        lastSeenEpochMs = if (base.lastSeenEpochMs <= 0L) now else base.lastSeenEpochMs,
+                        nextUpkeepEpochMs = now + UpkeepCalculator.CYCLE_INTERVAL_MS
+                    )
+                )
+            }
+        }
+    }
+
+    suspend fun addChronicle(opId: Long, category: String, text: String) {
+        dao.insertChronicle(
+            ChronicleEntryEntity(
+                operativeId = opId,
+                timestampEpochMs = System.currentTimeMillis(),
+                category = category,
+                text = text
+            )
+        )
+    }
+
+    suspend fun adjustFactionRep(factionId: String, delta: Int, reason: String) {
+        val def = FactionCatalog.byId(factionId)
+        val cur = dao.getFaction(factionId) ?: FactionRelationEntity(def.id, def.defaultRep, def.sectorNote)
+        val nextRep = (cur.rep + delta).coerceIn(-100, 100)
+        dao.upsertFaction(cur.copy(rep = nextRep, lastEvent = reason))
+    }
+
+    private suspend fun applyBarracksEvent(ev: GeneratedBarracksEvent): BarracksEventEntity {
+        val now = System.currentTimeMillis()
+        val entity = BarracksEventEntity(
+            timestampEpochMs = now,
+            title = ev.title,
+            description = ev.description,
+            severity = ev.severity
+        )
+        dao.insertBarracksEvent(entity)
+        ev.hpDeltaMap.forEach { (opId, dHp) ->
+            dao.getOperative(opId)?.let { op ->
+                dao.updateOperative(op.copy(hp = (op.hp + dHp).coerceIn(1, op.maxHp)))
+            }
+        }
+        ev.stressDeltaMap.forEach { (opId, dStr) ->
+            dao.getOperative(opId)?.let { op ->
+                dao.updateOperative(op.copy(stress = (op.stress + dStr).coerceIn(0, 100)))
+            }
+        }
+        ev.affairPair?.let { (aId, bId) ->
+            val a = dao.getOperative(aId)
+            val b = dao.getOperative(bId)
+            if (a != null && b != null) {
+                dao.updateOperative(a.copy(affairWithCallsign = b.callsign))
+                dao.updateOperative(b.copy(affairWithCallsign = a.callsign))
+            }
+        }
+        ev.chronicleEntries.forEach { (opId, text) -> addChronicle(opId, "BARRACKS", text) }
+        if (ev.creditsDelta != 0) {
+            dao.getBaseState()?.let { b ->
+                dao.upsertBaseState(b.copy(credits = (b.credits + ev.creditsDelta).coerceAtLeast(0)))
+            }
+        }
+        return entity
+    }
+
+    suspend fun triggerRandomBarracksEvent(): BarracksEventEntity? {
+        val base = dao.getBaseState() ?: return null
+        val living = dao.getAllOperativesOnce().filter { it.statusName != OperativeStatus.DEAD.name }
+        val squads = dao.getAllSquadsOnce()
+        val ev = BarracksGenerator.generate(living, squads, base.unpaidUpkeepCycles) ?: return null
+        return applyBarracksEvent(ev)
+    }
+
+    suspend fun processUpkeepIfDue(now: Long = System.currentTimeMillis()): Pair<Int, Int>? {
+        val base = dao.getBaseState() ?: return null
+        if (base.nextUpkeepEpochMs <= 0L || now < base.nextUpkeepEpochMs) return null
+        val living = dao.getAllOperativesOnce().filter { it.statusName != OperativeStatus.DEAD.name }
+        val squads = dao.getAllSquadsOnce()
+        val breakdown = UpkeepCalculator.calculate(base, living.size, squads.size)
+        val cyclesDue = (((now - base.nextUpkeepEpochMs) / UpkeepCalculator.CYCLE_INTERVAL_MS).toInt() + 1).coerceIn(1, 12)
+        var credits = base.credits
+        var paidTotal = 0
+        var unpaid = base.unpaidUpkeepCycles
+        repeat(cyclesDue) {
+            if (credits >= breakdown.total) {
+                credits -= breakdown.total
+                paidTotal += breakdown.total
+                unpaid = 0
+            } else {
+                unpaid += 1
+            }
+        }
+        dao.upsertBaseState(
+            base.copy(
+                credits = credits,
+                unpaidUpkeepCycles = unpaid,
+                totalUpkeepPaid = base.totalUpkeepPaid + paidTotal,
+                nextUpkeepEpochMs = now + UpkeepCalculator.CYCLE_INTERVAL_MS
+            )
+        )
+        if (unpaid > 0) {
+            dao.insertBarracksEvent(
+                BarracksEventEntity(
+                    timestampEpochMs = now,
+                    title = "НЕУПЛАТА СОДЕРЖАНИЯ (цикл #$unpaid)",
+                    description = "Нужно ${breakdown.total} CR на койки, пайки, фильтры и зарплаты! Бойцы злятся, растёт риск бунта.",
+                    severity = "ALERT"
+                )
+            )
+            living.forEach { op ->
+                dao.updateOperative(op.copy(stress = (op.stress + 6 + unpaid * 3).coerceAtMost(100)))
+            }
+        } else if (paidTotal > 0) {
+            dao.insertBarracksEvent(
+                BarracksEventEntity(
+                    timestampEpochMs = now,
+                    title = "РАСХОДЫ БАЗЫ ОПЛАЧЕНЫ",
+                    description = "Списано $paidTotal CR (койки, свет, пайки, фильтры воздуха и жалование ${living.size} чел.).",
+                    severity = "INFO"
+                )
+            )
+        }
+        return paidTotal to unpaid
+    }
+
+    suspend fun markPlayerSeenNow() {
+        val base = dao.getBaseState() ?: return
+        dao.upsertBaseState(base.copy(lastSeenEpochMs = System.currentTimeMillis()))
+    }
+
+    /**
+     * Тамагочи-сводка «пока тебя не было» при возвращении в игру спустя >= 3 минуты.
+     */
+    suspend fun processOfflineElapsedAndGetRecap(): AwayRecapReport? {
+        val base = dao.getBaseState() ?: return null
+        val now = System.currentTimeMillis()
+        if (base.lastSeenEpochMs <= 0L) {
+            dao.upsertBaseState(base.copy(lastSeenEpochMs = now))
+            return null
+        }
+        val elapsedMs = now - base.lastSeenEpochMs
+        val elapsedMin = (elapsedMs / 60_000L).toInt()
+        if (elapsedMin < 3) {
+            dao.upsertBaseState(base.copy(lastSeenEpochMs = now))
+            return null
+        }
+
+        val wokeUp = mutableListOf<String>()
+        val living = dao.getAllOperativesOnce().filter { it.statusName != OperativeStatus.DEAD.name }
+        living.forEach { op ->
+            if (op.statusName == OperativeStatus.RESTING.name) {
+                val drop = elapsedMin * (if (op.hasTrait("enduring")) 8 else if (op.hasTrait("insomniac")) 3 else 6)
+                val newFat = (op.fatigue - drop).coerceAtLeast(0)
+                val newHp = (op.hp + elapsedMin * 3).coerceAtMost(op.maxHp)
+                val newStr = (op.stress - elapsedMin * 2).coerceAtLeast(0)
+                val done = newFat <= 12 || now >= op.restUntilEpochMs
+                dao.updateOperative(
+                    op.copy(
+                        fatigue = newFat,
+                        hp = newHp,
+                        stress = newStr,
+                        statusName = if (done) OperativeStatus.READY.name else OperativeStatus.RESTING.name,
+                        restUntilEpochMs = if (done) 0L else op.restUntilEpochMs
+                    )
+                )
+                if (done) wokeUp.add(op.callsign)
+            } else if (op.fatigue > 0) {
+                dao.updateOperative(op.copy(fatigue = (op.fatigue - elapsedMin * 2).coerceAtLeast(0)))
+            }
+        }
+
+        val upkeepRes = processUpkeepIfDue(now)
+        val paid = upkeepRes?.first ?: 0
+        val unpaid = upkeepRes?.second ?: (dao.getBaseState()?.unpaidUpkeepCycles ?: 0)
+
+        val headlines = mutableListOf<String>()
+        val barracksCount = (elapsedMin / 12).coerceIn(1, 3)
+        repeat(barracksCount) {
+            triggerRandomBarracksEvent()?.let { ev ->
+                headlines.add("${ev.title}: ${ev.description}")
+            }
+        }
+
+        dao.getBaseState()?.let { fresh ->
+            dao.upsertBaseState(fresh.copy(lastSeenEpochMs = now))
+        }
+
+        return AwayRecapReport(
+            awayMinutes = elapsedMin,
+            wokeUpCallsigns = wokeUp,
+            upkeepPaid = paid,
+            unpaidCycles = unpaid,
+            headlines = headlines
+        )
     }
 
     private suspend fun backfillSquadsIfNeeded() {
         val existingSquads = dao.getAllSquadsOnce()
         if (existingSquads.isNotEmpty()) return
-        val sqId = dao.insertSquad(SquadEntity(slotIndex = 0, name = "Бригада «Пепел»", maxSlots = 8))
+        val sqId = dao.insertSquad(SquadEntity(slotIndex = 0, name = "Бригада «Пепел»", maxSlots = 4))
         val living = dao.getAllOperativesOnce().filter { it.statusName != OperativeStatus.DEAD.name }
-        living.take(8).forEachIndexed { idx, op ->
+        living.take(4).forEachIndexed { idx, op ->
             val pKey = when {
                 op.portraitKey != "veteran" -> op.portraitKey
                 op.roleName == OperativeRole.MEDIC.name -> "medic"
@@ -163,7 +405,7 @@ class GameRepository(private val dao: TerminalDao) {
             )
         )
 
-        val squad1Id = dao.insertSquad(SquadEntity(slotIndex = 0, name = "Бригада «Пепел»", maxSlots = 8))
+        val squad1Id = dao.insertSquad(SquadEntity(slotIndex = 0, name = "Бригада «Пепел»", maxSlots = 4))
 
         val morzhArmor = dao.insertEquipmentInstance(EquipmentInstanceEntity(defId = "armor_overalls", durability = 92, missionsSurvived = 3))
         val morzhWpn = dao.insertEquipmentInstance(EquipmentInstanceEntity(defId = "wpn_smg", enchantLevel = 1, durability = 88, missionsSurvived = 3, customName = "ПП «Старый»"))
@@ -372,11 +614,11 @@ class GameRepository(private val dao: TerminalDao) {
                 statusName = MissionStatus.EN_ROUTE.name,
                 squadIdsCsv = "$morzhId,$lisaId,$kabanId",
                 currentNodeIndex = 1,
-                totalNodes = 7,
+                totalNodes = 10,
                 lootCredits = 90,
-                startedAtEpochMs = now - 140_000L,
+                startedAtEpochMs = now - 18 * 60_000L,
                 lastTickEpochMs = now,
-                nextEventEpochMs = now + 22_000L,
+                nextEventEpochMs = now + SimSpeed.REALTIME.tickIntervalMs,
                 objectiveText = starterContract.objective,
                 clientName = starterContract.clientName,
                 contractTierLabel = starterContract.tier.label,
@@ -385,7 +627,7 @@ class GameRepository(private val dao: TerminalDao) {
         )
         dao.insertNodes(buildNodesForContract(missionId, "vent_b4", hasBeacon = true).mapIndexed { idx, n -> n.copy(visited = idx <= 1) })
 
-        dao.insertLog(RadioLogEntity(missionId = missionId, timestampEpochMs = now - 130_000L, sender = "СИСТ", text = "ЦЕЛЬ: ${starterContract.objective} ЗАКАЗЧИК: ${starterContract.clientName}.", logTypeName = LogType.SYSTEM.name, sourceName = LogSource.SYSTEM.name))
+        dao.insertLog(RadioLogEntity(missionId = missionId, timestampEpochMs = now - 130_000L, sender = "СИСТ", text = "ЦЕЛЬ: ${starterContract.objective} ЗАКАЗЧИК: ${starterContract.clientName}. Расчётное время рейса туда и обратно: ~3 часа.", logTypeName = LogType.SYSTEM.name, sourceName = LogSource.SYSTEM.name))
         dao.insertLog(RadioLogEntity(missionId = missionId, timestampEpochMs = now - 92_000L, sender = "МОРЖ", text = "Спустились ниже 4-го яруса. Неба здесь никто триста лет не видел — одна ржавчина и плесень.", logTypeName = LogType.BANTER.name, sourceName = LogSource.LOCAL.name))
         dao.insertLog(RadioLogEntity(missionId = missionId, timestampEpochMs = now - 54_000L, sender = "КАБАН", text = "ЛИСА, ты опять на меня так смотришь? МОРЖ сейчас оборачиваться начнёт.", logTypeName = LogType.STORY_ROMANCE.name, sourceName = LogSource.LOCAL.name))
         dao.insertLog(RadioLogEntity(missionId = missionId, timestampEpochMs = now - 25_000L, sender = "ЛИСА", text = "Закрой рот, работаем. Маяк Ворона где-то впереди.", logTypeName = LogType.BANTER.name, sourceName = LogSource.LOCAL.name))
@@ -395,13 +637,16 @@ class GameRepository(private val dao: TerminalDao) {
 
     private fun buildNodesForContract(missionId: Long, contractId: String, hasBeacon: Boolean): List<MissionNodeEntity> {
         val types = listOf(
-            NodeType.AIRLOCK to "Входной шлюз",
-            NodeType.TUNNEL to "Коллектор-1",
-            NodeType.HAZARD to "Перекресток",
-            if (hasBeacon) NodeType.BEACON to "Маяк тела" else NodeType.ANOMALY to "Провал",
-            NodeType.HAZARD to "Шлюз реактора",
+            NodeType.AIRLOCK to "Выход с базы",
+            NodeType.TUNNEL to "Дорога к цели: переходы",
+            NodeType.HAZARD to "Дорога к цели: кордон",
+            if (hasBeacon) NodeType.BEACON to "Маяк тела" else NodeType.ANOMALY to "Промзона",
+            NodeType.HAZARD to "Подступы к сектору",
             NodeType.TARGET to "Цель сектора",
-            NodeType.EVAC to "Лифт яруса"
+            NodeType.HAZARD to "Отход от цели",
+            NodeType.TUNNEL to "Обратный путь: коллектор",
+            NodeType.TUNNEL to "Обратный путь: подъём",
+            NodeType.EVAC to "Эвак-шлюз базы"
         )
         return types.mapIndexed { idx, (type, label) ->
             MissionNodeEntity(
@@ -442,8 +687,8 @@ class GameRepository(private val dao: TerminalDao) {
         val usedIndices = squads.map { it.slotIndex }.toSet()
         val nextIdx = (0..2).firstOrNull { it !in usedIndices } ?: squads.size
         val cleanName = name.trim().ifBlank { "Отряд-${nextIdx + 1}" }.take(26)
-        dao.insertSquad(SquadEntity(slotIndex = nextIdx, name = cleanName, maxSlots = 8))
-        return "Создан отряд «$cleanName» (8 слотов)"
+        dao.insertSquad(SquadEntity(slotIndex = nextIdx, name = cleanName, maxSlots = 4))
+        return "Создан отряд «$cleanName» (4 слота)"
     }
 
     suspend fun renameSquad(squadId: Long, newName: String): String {
@@ -464,7 +709,7 @@ class GameRepository(private val dao: TerminalDao) {
         allOps.firstOrNull { it.squadId == squadId && it.squadSlotIndex == slotIndex && it.id != opId }?.let { prev ->
             dao.updateOperative(prev.copy(squadId = null, squadSlotIndex = null))
         }
-        dao.updateOperative(op.copy(squadId = squadId, squadSlotIndex = slotIndex.coerceIn(0, 7)))
+        dao.updateOperative(op.copy(squadId = squadId, squadSlotIndex = slotIndex.coerceIn(0, 3)))
         return "${op.callsign} назначен в «${sq.name}» (слот ${slotIndex + 1})"
     }
 
@@ -529,7 +774,12 @@ class GameRepository(private val dao: TerminalDao) {
         }
     }
 
-    suspend fun launchMission(contractId: String, selectedIds: List<Long>, isAutonomous: Boolean = false): Long? {
+    suspend fun launchMission(
+        contractId: String,
+        selectedIds: List<Long>,
+        isAutonomous: Boolean = false,
+        stepIntervalMs: Long = SimSpeed.REALTIME.tickIntervalMs
+    ): Long? {
         if (selectedIds.isEmpty()) return null
         val base = dao.getBaseState() ?: return null
         val contract = ContractCatalog.byId(contractId)
@@ -553,11 +803,11 @@ class GameRepository(private val dao: TerminalDao) {
                 statusName = MissionStatus.EN_ROUTE.name,
                 squadIdsCsv = ops.joinToString(",") { it.id.toString() },
                 currentNodeIndex = 0,
-                totalNodes = 7,
+                totalNodes = 10,
                 lootCredits = 0,
                 startedAtEpochMs = now,
                 lastTickEpochMs = now,
-                nextEventEpochMs = now + 22_000L,
+                nextEventEpochMs = now + stepIntervalMs.coerceAtMost(SimSpeed.REALTIME.tickIntervalMs),
                 objectiveText = contract.objective,
                 clientName = contract.clientName,
                 contractTierLabel = contract.tier.label,
@@ -704,6 +954,7 @@ class GameRepository(private val dao: TerminalDao) {
             )
         }
         dao.upsertBaseState(base.copy(credits = base.credits - tier.cost))
+        addChronicle(opId, "RECRUIT", "Принят в резерв (${tier.label}) за ${tier.cost} CR. Роль: ${role.title}.")
         return "В резерв принят $fullName ($callsign, ${role.title}). Назначьте в отряд вручную!"
     }
 
@@ -718,12 +969,20 @@ class GameRepository(private val dao: TerminalDao) {
         if (pmcRank < def.minPmcRank) {
             return "ЗАКРЫТО: нужен ранг ЧВК Ур.${def.minPmcRank} (сейчас Ур.$pmcRank) или крафт в Цехе!"
         }
-        if (base.credits < def.cost) {
-            return "Нужно ${EquipmentCatalog.formatCredits(def.cost)} CR"
+        val factionMap = dao.getAllFactionsOnce().associate { it.factionId to it.rep }
+        val mult = FactionCatalog.shopPriceMultiplier(def.tier) { id -> factionMap[id] ?: 0 }
+        val finalCost = (def.cost * mult).roundToInt()
+        if (base.credits < finalCost) {
+            return "Нужно ${EquipmentCatalog.formatCredits(finalCost)} CR${if (mult > 1f) " (наценка враждебной фракции!)" else ""}"
         }
         dao.insertEquipmentInstance(EquipmentInstanceEntity(defId = equipId, durability = 100))
-        dao.upsertBaseState(base.copy(credits = base.credits - def.cost))
-        return "Куплено на склад: ${def.name} (${def.weightKg} кг)"
+        dao.upsertBaseState(base.copy(credits = base.credits - finalCost))
+        val tag = when {
+            mult > 1f -> " [наценка +${((mult - 1f) * 100).roundToInt()}%]"
+            mult < 1f -> " [скидка -${((1f - mult) * 100).roundToInt()}%]"
+            else -> ""
+        }
+        return "Куплено на склад: ${def.name} за ${EquipmentCatalog.formatCredits(finalCost)} CR$tag"
     }
 
     suspend fun buyEnchantScroll(kind: String): String {
@@ -870,6 +1129,9 @@ class GameRepository(private val dao: TerminalDao) {
             dao.updateEquipmentInstance(next)
             syncInstanceToOwner(next)
             dao.upsertBaseState(updatedBase)
+            inst.assignedOperativeId?.let { ownerId ->
+                addChronicle(ownerId, "GEAR", "Успешная заточка снаряжения: ${next.displayName()}!")
+            }
             val msg = "★ УСПЕХ! «${next.displayName()}» заточено ($roll/$chance%)!"
             dao.getBaseState()?.activeMissionId?.let { mid ->
                 appendLog(mid, "СИСТ", msg, LogType.LOOT, LogSource.SYSTEM)
@@ -896,6 +1158,7 @@ class GameRepository(private val dao: TerminalDao) {
                             stress = (op.stress + stressBump).coerceAtMost(100)
                         )
                     )
+                    addChronicle(op.id, "GEAR", "Потерял «${inst.displayName()}» при провале заточки!")
                 }
             }
             dao.upsertBaseState(
@@ -1042,6 +1305,8 @@ class GameRepository(private val dao: TerminalDao) {
                         rivalTickerLine = "ШПИОНАЖ: Кто-то вскрыл «${target.faction}» — охрана в бешенстве!"
                     )
                 )
+                adjustFactionRep(FactionCatalog.factionForEspionage(target.faction), -6, "Подозрение во взломе серверов")
+                addChronicle(op.id, "MISSION", "Провёл успешный шпионаж против «${target.faction}»${newBp?.let { " (чертёж: ${EquipmentCatalog.byId(it).name})" } ?: ""}.")
                 dao.updateOperative(op.copy(stress = (op.stress + 12).coerceAtMost(100)))
                 val bpText = newBp?.let { " ★ ЧЕРТЁЖ: ${EquipmentCatalog.byId(it).name}!" } ?: ""
                 "ШПИОНАЖ УСПЕХ ($roll/${breakdown.totalChance}%): ${op.callsign} вынес +$scrap лом, +$alloy сплав${if (core > 0) ", +1 ядро" else ""}$bpText"
@@ -1055,6 +1320,8 @@ class GameRepository(private val dao: TerminalDao) {
                         rivalTickerLine = "КОНКУРЕНТЫ: «${target.faction}» вычислил шпионов подулья (-2 РЕП)"
                     )
                 )
+                adjustFactionRep(FactionCatalog.factionForEspionage(target.faction), -14, "Провал шпионажа: ${op.callsign} засветился")
+                addChronicle(op.id, "WOUND", "Ранен при срыве шпионажа в «${target.title}».")
                 dao.updateOperative(op.copy(hp = (op.hp - 28).coerceAtLeast(1), stress = (op.stress + 26).coerceAtMost(100)))
                 "ШПИОНАЖ СОРВАЛСЯ ($roll/${breakdown.totalChance}%): ${op.callsign} ранен (-28 HP), -2 РЕП, +$scrap лома."
             }
@@ -1065,6 +1332,7 @@ class GameRepository(private val dao: TerminalDao) {
                         rivalTickerLine = "ТРЕВОГА: «${target.faction}» открыл огонь по наёмникам (-5 РЕП)!"
                     )
                 )
+                adjustFactionRep(FactionCatalog.factionForEspionage(target.faction), -25, "Скандал: пойман агент в «${target.title}»")
                 if (Random.nextInt(100) < target.deathRiskPercent) {
                     val mockMission = MissionEntity(
                         contractId = "vent_b4", sectorTitle = target.title, frequencyMhz = "151.4",
@@ -1224,7 +1492,10 @@ class GameRepository(private val dao: TerminalDao) {
         if (story.creditsDelta != 0) {
             dao.updateMission(mission.copy(lootCredits = (mission.lootCredits + story.creditsDelta).coerceAtLeast(0)))
         }
-        story.newTrauma?.let { dao.insertTrauma(it) }
+        story.newTrauma?.let {
+            dao.insertTrauma(it)
+            addChronicle(it.operativeId, "WOUND", "Получил состояние «${it.title}» (${mission.sectorTitle}).")
+        }
         story.bondChange?.let { (a, b, d) ->
             adjustBondBetween(a, b, d, story.bondMemory ?: story.title, story.bondTag)
         }
@@ -1234,6 +1505,8 @@ class GameRepository(private val dao: TerminalDao) {
             if (a != null && b != null) {
                 dao.updateOperative(a.copy(partnerCallsign = b.callsign))
                 dao.updateOperative(b.copy(partnerCallsign = a.callsign))
+                addChronicle(a.id, "ROMANCE", "Начал отношения с ${b.callsign} (${mission.sectorTitle}).")
+                addChronicle(b.id, "ROMANCE", "Начал отношения с ${a.callsign} (${mission.sectorTitle}).")
             }
         }
         story.setAffairPair?.let { (aId, bId) ->
@@ -1242,6 +1515,8 @@ class GameRepository(private val dao: TerminalDao) {
             if (a != null && b != null) {
                 dao.updateOperative(a.copy(affairWithCallsign = b.callsign))
                 dao.updateOperative(b.copy(affairWithCallsign = a.callsign))
+                addChronicle(a.id, "ROMANCE", "Тайная связь / измена с ${b.callsign} (${mission.sectorTitle}).")
+                addChronicle(b.id, "ROMANCE", "Тайная связь / измена с ${a.callsign} (${mission.sectorTitle}).")
             }
         }
         story.pregnancyEvent?.let { ev ->
@@ -1255,6 +1530,11 @@ class GameRepository(private val dao: TerminalDao) {
                         pregnancyFromAffair = ev.fromAffair
                     )
                 )
+                addChronicle(
+                    op.id,
+                    "ROMANCE",
+                    "Выяснилось о беременности (отец: ${ev.fatherCallsign}${if (ev.fromAffair) ", измена!" else ""})."
+                )
             }
         }
         story.rivalNews?.let { news ->
@@ -1266,6 +1546,7 @@ class GameRepository(private val dao: TerminalDao) {
             if (target != null && target.callsign != newCall) {
                 val oldCall = target.callsign
                 dao.updateOperative(target.copy(callsign = newCall, callsignOrigin = reason))
+                addChronicle(opId, "CALLSIGN", "Сменил позывной: «$oldCall» → «$newCall». $reason")
                 dao.getAllOperativesOnce().forEach { other ->
                     var upd = other
                     if (other.partnerCallsign == oldCall) upd = upd.copy(partnerCallsign = newCall)
@@ -1380,23 +1661,23 @@ class GameRepository(private val dao: TerminalDao) {
                         adjustBondBetween(op.id, partner.id, 1, "Безупречно прикрыл в «${mission.sectorTitle}»")
                     }
                 }
-                "БРОСОК $roll/${choice.chancePercent}% — КРИТ.УСПЕХ! ${op.callsign} справился безупречно (+$lootBonus CR)."
+                "КРИТ.УСПЕХ! ${op.callsign} справился безупречно (+$lootBonus CR)."
             }
             CheckTier.SUCCESS -> {
                 lootBonus = 55; stressDelta = choice.stressCostOnSuccess - 3
-                "БРОСОК $roll/${choice.chancePercent}% — УСПЕХ. ${op.callsign} выполнил задачу (+$lootBonus CR)."
+                "УСПЕХ. ${op.callsign} выполнил задачу (+$lootBonus CR)."
             }
             CheckTier.PARTIAL_FAIL -> {
                 hpDelta = -16; armorDelta = -14
                 stressDelta += if (op.traitId == "paranoid") 20 else 13
                 ammoDelta -= 2
-                "БРОСОК $roll/${choice.chancePercent}% — ЧАСТ. ПРОВАЛ. ${op.callsign} ранен (-16 HP, стресс +$stressDelta)."
+                "ЧАСТ. ПРОВАЛ. ${op.callsign} ранен (-16 HP, стресс +$stressDelta)."
             }
             CheckTier.CRIT_FAIL -> {
                 hpDelta = -32; armorDelta = -26
                 stressDelta += if (op.traitId == "paranoid") 30 else 24
                 ammoDelta -= 4
-                "БРОСОК $roll/${choice.chancePercent}% — КРИТ. ПРОВАЛ! Тяжёлый удар по ${op.callsign} (-32 HP, стресс +$stressDelta)!"
+                "КРИТ. ПРОВАЛ! Тяжёлый удар по ${op.callsign} (-32 HP, стресс +$stressDelta)!"
             }
         }
 
@@ -1583,6 +1864,7 @@ class GameRepository(private val dao: TerminalDao) {
                 diedAtEpochMs = now
             )
         )
+        addChronicle(victim.id, "DEATH", "Погиб в секторе «${mission.sectorTitle}»: $cause")
         appendLog(mission.id, "СИСТ", "✖ ПЛОСКАЯ ЛИНИЯ: ${victim.callsign} ПОГИБ. МАЯК ТЕЛА АКТИВИРОВАН.", LogType.DEATH, LogSource.SYSTEM)
     }
 
@@ -1597,10 +1879,10 @@ class GameRepository(private val dao: TerminalDao) {
             val opTraumas = dao.getTraumasForOperative(op.id)
             val dmg = opTraumas.sumOf { it.tickHpDamage }
             val fatigueAdd = when {
-                op.hasTrait("enduring") -> 4
-                op.hasTrait("weak_heart") -> 10
-                op.isOverweight() -> 9
-                else -> 6
+                op.hasTrait("enduring") -> 3
+                op.hasTrait("weak_heart") -> 8
+                op.isOverweight() -> 7
+                else -> 5
             }
             val newHp = if (dmg > 0) (op.hp - dmg).coerceAtLeast(1) else op.hp
             val newPreg = if (op.isPregnant) (op.pregnancyProgress + 4).coerceAtMost(100) else op.pregnancyProgress
@@ -1697,6 +1979,11 @@ class GameRepository(private val dao: TerminalDao) {
                         enchantScrollArmor = base.enchantScrollArmor + aScrollGain
                     )
                 )
+                val fId = FactionCatalog.factionForContract(contract.id)
+                adjustFactionRep(fId, (contract.repReward + 2).coerceAtLeast(3), "Выполнен контракт «${contract.title}»")
+                dao.getOperativesByIds(mission.squadIds()).filter { it.statusName != OperativeStatus.DEAD.name }.forEach { survivor ->
+                    addChronicle(survivor.id, "MISSION", "Вернулся с контракта «${contract.title}» (+$totalReward CR на отряд).")
+                }
                 appendLog(
                     mission.id,
                     "СИСТ",

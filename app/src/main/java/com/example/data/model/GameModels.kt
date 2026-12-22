@@ -573,8 +573,8 @@ enum class LogSource(val badge: String) {
 }
 
 enum class SimSpeed(val label: String, val multiplier: Long, val tickIntervalMs: Long) {
-    REALTIME("×1", 1L, 38_000L),
-    FAST("×10", 10L, 10_000L),
+    REALTIME("×1", 1L, 18 * 60_000L),
+    FAST("×10", 10L, 108_000L),
     MANUAL("ШАГ", 0L, Long.MAX_VALUE)
 }
 

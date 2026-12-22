@@ -58,6 +58,7 @@ fun SettingsDialog(
     updateStatus: UpdateStatus,
     onSaveGithubRepo: (String) -> Unit,
     onCheckUpdates: (String) -> Unit,
+    onCheckAi: () -> Unit,
     onDownloadUpdate: (String) -> Unit,
     onOpenReleasesPage: (String) -> Unit,
     onUpdateSettings: ((TerminalSettings) -> TerminalSettings) -> Unit,
@@ -162,10 +163,20 @@ fun SettingsDialog(
 
                         Text("КАНАЛ GEMINI AI", style = MaterialTheme.typography.labelMedium, color = AmberBright)
                         Text(
-                            text = "${state.aiStatus.label}${state.aiErrorDetail?.let { "\n$it" } ?: "\nПодключён через Firebase AI Logic (генератор историй и приказов)."}",
+                            text = "${state.aiStatus.label}\n" + (state.aiErrorDetail
+                                ?: "Канал работает автоматически через Firebase AI Logic. Нажмите кнопку ниже, чтобы проверить соединение."),
                             style = MaterialTheme.typography.bodySmall,
                             color = AmberMuted
                         )
+                        OutlinedButton(
+                            onClick = onCheckAi,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("check_ai_button")
+                        ) {
+                            Text("ПРОВЕРИТЬ СВЯЗЬ С AI", style = MaterialTheme.typography.labelSmall, color = SignalOk)
+                        }
 
                         HorizontalDivider(color = MaterialTheme.colorScheme.outline)
 
@@ -249,12 +260,18 @@ private fun VersionAndUpdatesSection(
             color = AmberMuted
         )
 
+        Text(
+            text = "Откройте ваш проект на GitHub в браузере и скопируйте ссылку целиком или часть вида логин/FREQ-09. Репозиторий должен быть публичным (Public).",
+            style = MaterialTheme.typography.bodySmall,
+            color = AmberMuted
+        )
+
         OutlinedTextField(
             value = repoInput,
             onValueChange = { if (it.length <= 120) repoInput = it },
             singleLine = true,
-            label = { Text("GitHub репозиторий (логин/репо)", color = AmberMuted) },
-            placeholder = { Text("например: ivan/freq-nine", color = AmberMuted) },
+            label = { Text("Ссылка или логин/FREQ-09", color = AmberMuted) },
+            placeholder = { Text("например: ваш_логин/FREQ-09", color = AmberMuted) },
             colors = OutlinedTextFieldDefaults.colors(
                 focusedTextColor = AmberBright,
                 unfocusedTextColor = AmberPrimary,
@@ -287,7 +304,7 @@ private fun VersionAndUpdatesSection(
             UpdateStatus.Idle -> "Нажмите «ПРОВЕРИТЬ», чтобы узнать о новом патче." to AmberMuted
             UpdateStatus.NeedsRepoSetup -> "Укажите публичный GitHub репозиторий (логин/репо) выше и нажмите «ПРОВЕРИТЬ»." to SignalStress
             UpdateStatus.Checking -> "Проверка релизов на GitHub..." to AmberBright
-            is UpdateStatus.UpToDate -> "Актуальная версия v${AppReleaseInfo.versionName} (на GitHub: v${status.remoteVersion}, проверено в ${status.checkedAt})." to SignalOk
+            is UpdateStatus.UpToDate -> "У вас v${AppReleaseInfo.versionName} (на GitHub сейчас: v${status.remoteVersion}, проверено в ${status.checkedAt}). Если вы недавно обновили игру здесь, отправьте код в GitHub и дождитесь зелёной галочки в Actions (2–4 мин), затем нажмите «ПРОВЕРИТЬ»." to SignalOk
             is UpdateStatus.UpdateAvailable -> "Доступен патч v${status.version}!\n${status.notes}" to SignalOk
             is UpdateStatus.Error -> status.message to SignalStress
         }

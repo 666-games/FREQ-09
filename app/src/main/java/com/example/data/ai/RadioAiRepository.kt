@@ -256,7 +256,7 @@ class RadioAiRepository {
         throw e
     } catch (e: Exception) {
         Log.e(TAG, "AI order failed", e)
-        AiResult.Failure(e.localizedMessage ?: "Ошибка AI-канала", isTransientFailure(e))
+        AiResult.Failure(formatFriendlyError(e), isTransientFailure(e))
     }
 
     suspend fun generateSquadBanter(
@@ -284,7 +284,7 @@ class RadioAiRepository {
     } catch (e: CancellationException) {
         throw e
     } catch (e: Exception) {
-        AiResult.Failure(e.localizedMessage ?: "Ошибка AI-канала", isTransientFailure(e))
+        AiResult.Failure(formatFriendlyError(e), isTransientFailure(e))
     }
 
     suspend fun generateStatusReport(
@@ -314,7 +314,39 @@ class RadioAiRepository {
     } catch (e: CancellationException) {
         throw e
     } catch (e: Exception) {
-        AiResult.Failure(e.localizedMessage ?: "Ошибка AI-канала", isTransientFailure(e))
+        AiResult.Failure(formatFriendlyError(e), isTransientFailure(e))
+    }
+
+    private fun formatFriendlyError(e: Exception): String {
+        val raw = e.message.orEmpty().ifBlank { e.localizedMessage.orEmpty() }
+        val low = raw.lowercase()
+        return when {
+            "app check" in low || "403" in low ->
+                "Проверка App Check не пройдена (HTTP 403). Установите свежий релизный APK из GitHub Releases и проверьте интернет/VPN."
+            "unable to resolve host" in low || "network" in low || "connect" in low ->
+                "Нет соединения с сервером ИИ. Проверьте интернет или VPN."
+            "quota" in low || "429" in low || "resource exhausted" in low ->
+                "Временно превышен лимит запросов к ИИ. Попробуйте через минуту."
+            raw.isNotBlank() -> raw.take(180)
+            else -> "Ошибка соединения с каналом AI."
+        }
+    }
+
+    suspend fun pingConnection(): AiResult<String> = try {
+        val jsonStr = runJsonWithFallback(
+            linesPrimaryModel,
+            linesFallbackModel,
+            "Ответь одной короткой репликой по рации от позывного «ЭФИР»: связь установлена."
+        )
+        if (jsonStr.isBlank()) AiResult.Failure("Пустой ответ от ИИ-канала", true)
+        else AiResult.Success("Связь с Gemini AI активна!")
+    } catch (e: TimeoutCancellationException) {
+        AiResult.Failure("Таймаут ответа от ИИ (проверьте интернет).", true)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Log.e(TAG, "AI ping failed", e)
+        AiResult.Failure(formatFriendlyError(e), isTransientFailure(e))
     }
 
     private fun parseReplies(jsonStr: String, aliveSquad: List<OperativeEntity>): List<RadioReplyLine> {

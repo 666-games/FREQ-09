@@ -191,4 +191,31 @@ interface TerminalDao {
 
     @Update
     suspend fun updateMemorial(entry: MemorialEntity)
+
+    @Query("SELECT * FROM chronicle_entries WHERE operativeId = :opId ORDER BY timestampEpochMs DESC, id DESC LIMIT 40")
+    fun observeChronicle(opId: Long): Flow<List<ChronicleEntryEntity>>
+
+    @Query("SELECT COUNT(*) FROM chronicle_entries WHERE operativeId = :opId")
+    suspend fun countChronicleForOperative(opId: Long): Int
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertChronicle(entry: ChronicleEntryEntity): Long
+
+    @Query("SELECT * FROM faction_relations ORDER BY factionId ASC")
+    fun observeFactions(): Flow<List<FactionRelationEntity>>
+
+    @Query("SELECT * FROM faction_relations")
+    suspend fun getAllFactionsOnce(): List<FactionRelationEntity>
+
+    @Query("SELECT * FROM faction_relations WHERE factionId = :id")
+    suspend fun getFaction(id: String): FactionRelationEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertFaction(faction: FactionRelationEntity)
+
+    @Query("SELECT * FROM barracks_events ORDER BY timestampEpochMs DESC, id DESC LIMIT 35")
+    fun observeBarracksEvents(): Flow<List<BarracksEventEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertBarracksEvent(event: BarracksEventEntity): Long
 }
